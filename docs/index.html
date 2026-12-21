@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How stormcheck works out its numbers</title>
+<meta name="description" content="Every formula stormcheck uses, worked through on one four-hop chain, with where each number comes from and what the findings do not settle.">
+<style>
+  :root{
+    --bg:#f4f5f8; --card:#ffffff; --ink:#141922; --muted:#4f5a67;
+    --brand:#3a2e82; --line:#e1e3ea; --accent:#eeebf8; --warn:#9e2121;
+    --own:#15502f; --own-bg:#deeee5; --def:#3b2b77; --def-bg:#ebe5fa;
+    --cite:#6a4405; --cite-bg:#fceace;
+  }
+  @media (prefers-color-scheme:dark){
+    :root{ --bg:#111419; --card:#1a1f27; --ink:#eaeef4; --muted:#a9b4c0;
+           --brand:#b6aaf2; --line:#252c36; --accent:#1f2230; --warn:#f3a4a4;
+           --own:#9fdbb1; --own-bg:#13301e; --def:#cfc4f8; --def-bg:#2c2552;
+           --cite:#f2c68d; --cite-bg:#38290f; }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg); color:var(--ink);
+       font:16px/1.65 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+       font-variant-numeric:tabular-nums}
+  main{max-width:50rem; margin:0 auto; padding:2.5rem 1.25rem 5rem}
+  h1{font-size:2.1rem; line-height:1.2; letter-spacing:-.02em; margin:.2em 0 .3em}
+  h2{font-size:1.35rem; margin:2.6rem 0 .5rem; padding-top:.6rem; border-top:1px solid var(--line)}
+  h3{font-size:1.02rem; margin:1.6rem 0 .3rem}
+  .lede{color:var(--muted); font-size:1.1rem}
+  section{margin:0 0 1rem}
+  pre{background:var(--accent); border-radius:.4rem; padding:.9rem 1rem;
+      overflow-x:auto; line-height:1.5; font-size:.88rem;
+      font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace}
+  code{background:var(--accent); padding:.1rem .35rem; border-radius:.25rem;
+       font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace; font-size:.9em}
+  table{border-collapse:collapse; width:100%; font-size:.94rem; margin:.8rem 0}
+  th,td{border-bottom:1px solid var(--line); padding:.42rem .5rem; text-align:left; vertical-align:top}
+  td.n,th.n{text-align:right; white-space:nowrap}
+  ul{padding-left:1.15rem}
+  li{margin:.45rem 0}
+  a{color:var(--brand)}
+  .card{background:var(--card); border:1px solid var(--line); border-radius:.7rem;
+        padding:1rem 1.2rem; margin:1rem 0}
+  .warn{color:var(--warn)}
+  .muted{color:var(--muted)}
+  span[data-prov],.k-own,.k-default,.k-cited{
+       border-radius:.25rem; padding:.02rem .28rem; font-weight:600}
+  span[data-prov="own"],.k-own{background:var(--own-bg); color:var(--own)}
+  span[data-prov="default"],.k-default{background:var(--def-bg); color:var(--def)}
+  span[data-prov="cited"],.k-cited{background:var(--cite-bg); color:var(--cite)}
+  pre[data-prov]{border-left:3px solid var(--own); }
+  td[data-prov="cited"]{background:var(--cite-bg)}
+  .key{display:flex; gap:.9rem; flex-wrap:wrap; margin:.6rem 0 0; font-size:.9rem}
+  .quote{border-left:3px solid var(--line); padding-left:.9rem; color:var(--muted);
+         font-style:italic; margin:.5rem 0}
+  footer{color:var(--muted); font-size:.88rem; padding-top:2rem; margin-top:2.5rem;
+         border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+<main>
+
+<h1>How stormcheck works out its numbers</h1>
+<p class="lede">Every formula, worked through on one four-hop chain, with where
+each number came from and what each finding does not settle. Nothing here is
+hidden behind &ldquo;and then the app calculates&rdquo;.</p>
+
+<div class="card">
+  <b>How to read the colours.</b>
+  <div class="key">
+    <span><span class="k-own">your own data</span> &mdash; a number you typed into a chain file</span>
+    <span><span class="k-default">editable default, uncited</span> &mdash; a number this app picked, which you can change</span>
+    <span><span class="k-cited">cited source</span> &mdash; a value quoted off a page, with the quote on this page</span>
+  </div>
+</div>
+
+<!-- 1 ─────────────────────────────────────────────────────────────────── -->
+<h2 data-section="problem">The problem, in the words it gets described in</h2>
+<section data-section-body="problem">
+<p>A checkout request times out. The gateway logs a deadline exceeded; the
+payments service logs a request it was still working on when the connection
+went; and the database, an hour later, is still catching up.</p>
+
+<p>Nobody typed a bad number. Each hop was configured on its own, by somebody who
+knew what that hop needed, and each one looks reasonable in isolation:</p>
+
+<pre data-prov="own">gateway      timeout=30s attempts=3 base=500ms factor=2 cap=5s jitter=full
+  checkout   timeout=8s  attempts=3 base=100ms factor=2 cap=2s jitter=full budget=envoy:20%
+    payments timeout=5s  attempts=3 base=200ms factor=2 cap=1s jitter=none
+    ledger   timeout=2s  attempts=2 base=50ms  factor=2 cap=1s jitter=full</pre>
+
+<p>That is a stormcheck chain file: one hop per line, indented under the hop that
+calls it. <code>timeout</code> is what the caller allows for <em>one</em> attempt;
+<code>attempts</code> is the total number of tries, not the number of retries.</p>
+
+<p>Read together rather than one at a time, two things fall out of those four
+lines. <b>checkout allows
+<span data-prov="own" data-repro="hop:DEMO-0001:checkout:timeout">8.000s</span>
+for one attempt, and the two hops it calls can take
+<span data-prov="own" data-repro="hop:DEMO-0001:checkout:demand">19.650s</span>
+between them.</b> The caller gives up
+<span data-prov="own" data-repro="hop:DEMO-0001:checkout:headroom">-11.650s</span>
+into the work &mdash; that is, well before it finishes &mdash; and the work
+carries on without anybody waiting for it. And one request at the gateway can
+become as many as
+<span data-prov="own" data-repro="run:DEMO-0001:leafCeiling">27.00&times;</span>
+calls at payments, because the attempts multiply along the path.</p>
+
+<p>This page works both of those out in full. The chain above is the one the app
+ships as sample data, so every figure on this page is a figure you can produce
+yourself by running it.</p>
+</section>
+
+<!-- 2 ─────────────────────────────────────────────────────────────────── -->
+<h2 data-section="math">The arithmetic, in full</h2>
+<section data-section-body="math">
+
+<h3>Units first</h3>
+<p>Every duration is a whole number of milliseconds and every multiplier is a
+whole number of basis points, where
+<span data-prov="default">10000 basis</span> points is one times. Nothing on this
+page has been through a floating-point number, which is what makes every figure
+below something you can redo on paper and get the same answer.</p>
+<p>A duration prints as seconds to three decimal places. Three decimals is
+exactly one millisecond, so the printed form is lossless: nothing is rounded
+away between the arithmetic and the page.</p>
+
+<h3>One hop's span</h3>
+<p>For a hop that allows <code>T</code> per attempt, makes <code>A</code>
+attempts in total, and waits <code>d(1) &hellip; d(A&minus;1)</code> between
+them:</p>
+<pre>span = A &times; T  +  d(1) + &hellip; + d(A&minus;1)</pre>
+<p>Each attempt can run to the timeout, so <code>A</code> attempts cost
+<code>A &times; T</code>. A hop making <code>A</code> attempts waits
+<code>A&minus;1</code> times, once between each pair.</p>
+
+<h3>The waits</h3>
+<pre>d(1)   = base
+d(k+1) = d(k) &times; factor,  rounded up to the next whole millisecond
+every d(k) is then held down to the cap</pre>
+<p>Jitter changes the <em>bottom</em> of each wait and not the top. Full jitter
+draws uniformly from zero up to the computed wait, and equal jitter from half of
+it up to the computed wait; both leave the longest possible wait exactly where it
+was, so the upper bound is the same for <code>none</code>, <code>full</code> and
+<code>equal</code>. Decorrelated jitter is the exception: it draws from a range
+that grows off the previous wait and is held down only by the cap, so from the
+first retry its longest possible wait <em>is</em> the cap. That is the one place
+a jitter mode moves a figure on this page.</p>
+
+<h3>The four hops, worked out</h3>
+<table>
+  <tr><th>Hop</th><th class="n">A &times; T</th><th class="n">the waits</th><th class="n">span</th></tr>
+  <tr>
+    <td>gateway</td>
+    <td class="n"><span data-prov="own">3 &times; 30.000s</span></td>
+    <td class="n"><span data-prov="own" data-repro="hop:DEMO-0001:gateway:retryDelay">1.500s</span></td>
+    <td class="n"><span data-prov="own" data-repro="hop:DEMO-0001:gateway:span">91.500s</span></td>
+  </tr>
+  <tr>
+    <td>checkout</td>
+    <td class="n"><span data-prov="own">3 &times; 8.000s</span></td>
+    <td class="n"><span data-prov="own" data-repro="hop:DEMO-0001:checkout:retryDelay">0.300s</span></td>
+    <td class="n"><span data-prov="own" data-repro="hop:DEMO-0001:checkout:span">24.300s</span></td>
+  </tr>
+  <tr>
+    <td>payments</td>
+    <td class="n"><span data-prov="own">3 &times; 5.000s</span></td>
+    <td class="n"><span data-prov="own" data-repro="hop:DEMO-0001:payments:retryDelay">0.600s</span></td>
+    <td class="n"><span data-prov="own" data-repro="hop:DEMO-0001:payments:span">15.600s</span></td>
+  </tr>
+  <tr>
+    <td>ledger</td>
+    <td class="n"><span data-prov="own">2 &times; 2.000s</span></td>
+    <td class="n"><span data-prov="own" data-repro="hop:DEMO-0001:ledger:retryDelay">0.050s</span></td>
+    <td class="n"><span data-prov="own" data-repro="hop:DEMO-0001:ledger:span">4.050s</span></td>
+  </tr>
+</table>
+<p>Take checkout. Its base is <span data-prov="own">0.100s</span> and its factor
+is two, so the first wait is <span data-prov="own">0.100s</span> and the second is
+<span data-prov="own">0.200s</span>; its cap of
+<span data-prov="own">2.000s</span> is never reached, and the app says so as a
+finding of its own. Three attempts of
+<span data-prov="own" data-repro="hop:DEMO-0001:checkout:timeout">8.000s</span>
+is <span data-prov="own" data-repro="hop:DEMO-0001:checkout:attemptsTotal">24.000s</span>,
+plus <span data-prov="own" data-repro="hop:DEMO-0001:checkout:retryDelay">0.300s</span>
+of waiting, is
+<span data-prov="own" data-repro="hop:DEMO-0001:checkout:span">24.300s</span>.</p>
+
+<h3>What a hop's callees demand, and the headroom left over</h3>
+<pre>demand   = the spans of everything this hop calls, added up
+headroom = T &minus; demand</pre>
+<p>The hops under one hop are read as being called in sequence. checkout calls
+payments and ledger:</p>
+<pre>demand(checkout)   = 15.600s + 4.050s = 19.650s
+headroom(checkout) = 8.000s &minus; 19.650s = &minus;11.650s</pre>
+<p>A negative headroom is the inversion: the caller's deadline expires before its
+callee stops working. This is what stormcheck is for, and the finding it raises
+is anchored to line two, which is where checkout is declared.</p>
+<p>A hop's own span does not depend on what it calls, because its caller cuts it
+off at its own timeout whatever is happening underneath. That is precisely why a
+demand larger than the timeout is worth reporting rather than absorbing: the
+arithmetic is bounded and the work is not.</p>
+<p>gateway is fine, for contrast: it calls checkout, whose span is
+<span data-prov="own" data-repro="hop:DEMO-0001:gateway:demand">24.300s</span>,
+inside a timeout of <span data-prov="own">30.000s</span> &mdash; leaving
+<span data-prov="own" data-repro="hop:DEMO-0001:gateway:headroom">5.700s</span>
+over.</p>
+
+<h3>The fan-out ceiling</h3>
+<pre>ceiling(leaf) = the attempts of every hop from the entry point to that leaf,
+                multiplied together</pre>
+<p>Along gateway &rarr; checkout &rarr; payments that is
+<span data-prov="own">3 &times; 3 &times; 3</span>, so one request at the gateway
+can become as many as
+<span data-prov="own" data-repro="run:DEMO-0001:leafCeiling">27.00&times;</span>
+calls at payments.</p>
+<p><b>That figure is a ceiling, not a forecast, and it holds only where no retry
+budget and no circuit breaker is configured.</b> Every multiplication is rounded
+<em>up</em> to the next basis point rather than down, because a ceiling rounded
+down is not a ceiling &mdash; the figure printed is never smaller than the exact
+product.</p>
+
+<h3>The second, lower figure</h3>
+<p>checkout declares <code data-prov="own">budget=envoy:20%</code>. A retry budget caps retries at
+a share of the requests flowing through, so a hop under a
+<span data-prov="own">20% budget</span> turns one request into at most
+<span data-prov="own">1.20 requests</span>, sustained, however many attempts it is
+configured for:</p>
+<pre>effective(hop) = min( attempts , 1 + budget% / 100 )
+budgeted(leaf) = the effective multipliers along the path, multiplied together</pre>
+<pre>gateway &rarr; checkout &rarr; payments:  3 &times; 1.20 &times; 3 = 10.80&times;</pre>
+<p>which the app prints as
+<span data-prov="own" data-repro="run:DEMO-0001:budgeted">10.80&times;</span>. The
+two figures are different kinds of statement and the app labels them
+differently: the first is an instantaneous worst case, the second is a sustained
+ratio. A budget can only lower the figure &mdash; declaring a wide budget on a hop
+that makes two attempts does not make it make six.</p>
+<p>Where no budget is declared anywhere in the file, there is no second figure at
+all. The app prints an em-dash and says why, rather than leaving the first figure
+standing on its own.</p>
+
+<h3>The whole reading</h3>
+<p>Run the app against that file and it produces
+<span data-prov="own" data-repro="run:DEMO-0001:findingCount">10</span> findings
+over <span data-prov="own" data-repro="run:DEMO-0001:hopCount">4</span> hops, with
+a worst-case span of
+<span data-prov="own" data-repro="run:DEMO-0001:worstSpan">91.500s</span> at the
+entry point. That span is the gateway's own line of the table above: three
+attempts of thirty seconds, plus the waits between them.</p>
+<p>An unbudgeted retry is reported only once the path through it reaches a
+threshold, which ships at
+<span data-prov="default" data-repro="setting:fanout_flag_basis_points:value">80000</span>
+basis points &mdash; eight times &mdash; and is yours to change.</p>
+</section>
+
+<!-- 3 ─────────────────────────────────────────────────────────────────── -->
+<h2 data-section="provenance">Where each number came from</h2>
+<section data-section-body="provenance">
+<p>Every figure on this page is one of exactly three things, and the colour says
+which.</p>
+
+<h3><span class="k-own">Your own data</span></h3>
+<p>The timeouts, the attempt counts, the backoff settings and every span,
+headroom and ceiling derived from them. They come from a chain file somebody
+typed. On this page they come from the sample chain the app ships with, which is
+made up and marked <code>DEMO-</code> in the data itself &mdash; so nothing here
+can be mistaken for a reading of a real system, and a reading you save yourself is
+refused if you try to give it that marker.</p>
+
+<h3><span class="k-default">Editable defaults, uncited</span></h3>
+<p>Two kinds, and neither cites anybody because there is nothing to cite.</p>
+<p>The rule book is this app's own judgment about what is worth reporting.
+Each of its rules says the requirement in plain words, why it is worth naming,
+and what a finding of it does <em>not</em> settle. You can re-grade a rule or
+switch it off, and a rule switched off reports nothing from the next reading on.
+The tier of the rule that fires on an inversion, for instance, ships as
+<span data-prov="default" data-repro="rule:SC-DEADLINE-INVERTED:tier">1</span>.</p>
+<p>The checker's five settings are round numbers picked so a report stays
+readable and a hostile input cannot ask the program to do unbounded work: the
+most hops it reads, the most findings it prints, the largest file it opens, how
+much of a line it quotes back, and the fan-out threshold above. They are drawn
+from nothing at all.</p>
+
+<h3><span class="k-cited">Cited sources</span></h3>
+<p>The app ships a short shelf of values to check your own configuration against.
+Every one of them is a sentence copied off a vendor's own page, with the page and
+the day it was opened beside it. <b>Nothing in the arithmetic reads any of
+them.</b> No figure in a report was ever computed from one, so a row that has
+gone out of date cannot make a report wrong &mdash; it can only send you to the
+wrong page. Three of the twelve, as they ship:</p>
+
+<table>
+  <tr><th>Setting</th><th class="n">Value</th><th>The sentence it came from</th></tr>
+  <tr>
+    <td>Envoy <code>retry_budget.budget_percent</code></td>
+    <td class="n"><span data-prov="cited" data-cite="This parameter is optional. Defaults to 20%." data-repro="default:envoy.retry_budget_percent:value">20%</span></td>
+    <td class="quote" data-prov="cited" data-cite="This parameter is optional. Defaults to 20%.">This parameter is optional. Defaults to 20%.</td>
+  </tr>
+  <tr>
+    <td>AWS SDKs <code>max_attempts</code></td>
+    <td class="n"><span data-prov="cited" data-cite="A max attempts value of 3 means the SDK makes one initial request and up to two retries." data-repro="default:aws.max_attempts:value">3</span></td>
+    <td class="quote" data-prov="cited" data-cite="A max attempts value of 3 means the SDK makes one initial request and up to two retries.">A max attempts value of 3 means the SDK makes one initial request and up to two retries.</td>
+  </tr>
+  <tr>
+    <td>nginx <code>proxy_next_upstream</code></td>
+    <td class="n"><span data-prov="cited" data-cite="proxy_next_upstream error timeout;" data-repro="default:nginx.proxy_next_upstream:value">error timeout</span></td>
+    <td class="quote" data-prov="cited" data-cite="proxy_next_upstream error timeout;">proxy_next_upstream error timeout;</td>
+  </tr>
+</table>
+<p class="muted">Pages: the Envoy circuit-breaker reference, the AWS SDKs and
+Tools retry-behavior page, and the nginx <code>ngx_http_proxy_module</code>
+reference. Each row in the app carries its own link and the date it was last
+opened, and every one of them is a field you can edit &mdash; a build that pins an
+older version has different values and a different page, and a shelf that could
+not be corrected would be a shelf that lies to you.</p>
+<p>One thing that shelf makes plain rather than hides: the AWS behaviour is
+mid-migration, gated on an environment variable that has to be set before the
+documented behaviour applies at all. There is no single AWS default to read off
+today, so the app carries the gate as a row of its own instead of printing a
+number that would be true for only some readers.</p>
+</section>
+
+<!-- 4 ─────────────────────────────────────────────────────────────────── -->
+<h2>Honest limits</h2>
+<section data-section-body="limits">
+<!-- data-section="limits" sits on the list and not on the heading, because the
+     gate compares this block sentence by sentence against the same block in
+     README.md and on the landing page, and three honesty blocks that disagree
+     is a defect. The paragraph under the list is commentary, not a limit. -->
+<ul data-section="limits">
+  <li>stormcheck adds up the numbers you type into a chain file. It cannot see your configuration, your services or your traffic, so it knows nothing your file does not say.</li>
+  <li>The worst-case span is an upper bound assuming every attempt runs to its timeout. It is not a latency, not a prediction, and not an estimate of what any request will take.</li>
+  <li>The hops under one hop are added up, which takes them to be called one after another. A hop that calls them at the same time is bounded by the longest of them and not by the sum, and a chain file has no way to say which it is.</li>
+  <li>The leaf fan-out is the ceiling that holds when no retry budget and no circuit breaker is configured. Where you declare a budget, the second figure is a sustained ratio and not an instantaneous one.</li>
+  <li>It reads no nginx, Envoy, Istio or gRPC configuration, and it will not tell you what any of those does with your settings.</li>
+  <li>The values it ships for you to check against are a starting point, with the page each came from and the day that page was opened. A version or a patch can put any of them out of date, and none of them is read when a chain file is read.</li>
+  <li>It checks the rules in its own rule book and no others, so a file it passes is a file that broke none of those rules, not a file that is correct.</li>
+  <li>It changes nothing. There is no fix, no rewrite and no suggested configuration: it reads what you typed and tells you, and the deciding is yours.</li>
+  <li>Your chain files and your kept readings live in one SQLite file on your own machine. Nothing here copies it anywhere, and there is no backup, so copying that file is your job.</li>
+</ul>
+
+<h3>And what a finding does not settle</h3>
+<p>Every rule in the book carries a sentence saying what its findings leave open,
+and that sentence travels with every finding &mdash; on the command line, in the
+API, in the interface and in a kept reading. The inversion above, for example,
+leaves this open: whether any real request uses its whole budget. The arithmetic
+says the numbers typed <em>allow</em> the caller to give up first, not that it
+happens on any particular day, and it says nothing about what the callee does
+with work still in flight.</p>
+</section>
+
+<!-- 5 ─────────────────────────────────────────────────────────────────── -->
+<h2 data-section="no-leak">What this page does, and what it does not</h2>
+<section data-section-body="no-leak">
+<p>This page is static text and a stylesheet. It loads no script, embeds no
+image, uses no font from anywhere else, sets no cookie and makes no request of
+any kind once your browser has it. There is nothing here to count you with.</p>
+<p>It links to one thing: the app's own page. There is no link back to whoever
+made it, no reference to anything else they have made, and nothing on this page
+identifies you or your employer.</p>
+<p>The app itself runs on your machine, against a database that is one file on
+your machine. Nothing in it opens a network connection to anybody, and a chain
+file you type never leaves the process that read it.</p>
+<p>The browser demonstration on the app's own page is the same interface with an
+in-memory copy of the same data behind it. Anything you type there lives in that
+tab and nowhere else: reload it and it is as it was.</p>
+</section>
+
+<footer>
+stormcheck is MIT-licensed. The quotes above are from the public documentation of
+the software they name, and belong to their authors.
+</footer>
+
+</main>
+</body>
+</html>
